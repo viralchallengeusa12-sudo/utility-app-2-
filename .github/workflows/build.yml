@@ -1,0 +1,251 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      USE_TEST_ADS: "true"   # আসল অ্যাড দেখাতে "false" করুন
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Create Android project
+        run: |
+          mkdir -p p/app/src/main/java/com/example/utilityapp p/app/src/main/assets
+          cp utility-app-ads.html p/app/src/main/assets/index.html
+          UNIT="ca-app-pub-6118500646846157/3061726577"
+          if [ "$USE_TEST_ADS" = "true" ]; then UNIT="ca-app-pub-3940256099942544/6300978111"; fi
+
+          cat > p/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > p/gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx3g
+          EOF
+
+          cat > p/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.13.0' apply false }
+          EOF
+
+          cat > p/app/build.gradle <<EOF
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.utilityapp'
+              compileSdk 36
+              defaultConfig {
+                  applicationId 'com.example.utilityapp'
+                  minSdk 23
+                  targetSdk 36
+                  versionCode 2
+                  versionName '1.1'
+                  buildConfigField 'String', 'AD_UNIT', '"$UNIT"'
+              }
+              buildFeatures { buildConfig true }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              implementation 'com.google.android.gms:play-services-ads:25.4.0'
+              implementation 'androidx.webkit:webkit:1.12.1'
+              implementation 'androidx.core:core:1.16.0'
+          }
+          EOF
+
+          cat > p/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="Utility App"
+                android:enableOnBackInvokedCallback="false"
+                android:theme="@android:style/Theme.Material.NoActionBar">
+              <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID"
+                  android:value="ca-app-pub-6118500646846157~8689990604"/>
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > p/app/src/main/java/com/example/utilityapp/MainActivity.java <<'EOF'
+          package com.example.utilityapp;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.ContentValues;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.Toast;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.webkit.WebViewAssetLoader;
+          import com.google.android.gms.ads.*;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+              private AdView ad;
+              private FrameLayout top, bottom;
+              private PermissionRequest pending;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xff0a0f2e);
+                  top = new FrameLayout(this);
+                  bottom = new FrameLayout(this);
+                  web = new WebView(this);
+                  root.addView(top, new LinearLayout.LayoutParams(-1, -2));
+                  root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  root.addView(bottom, new LinearLayout.LayoutParams(-1, -2));
+                  setContentView(root);
+                  ViewCompat.setOnApplyWindowInsetsListener(root, (v, in) -> {
+                      androidx.core.graphics.Insets s = in.getInsets(WindowInsetsCompat.Type.systemBars()
+                              | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+                      v.setPadding(s.left, s.top, s.right, s.bottom);
+                      return WindowInsetsCompat.CONSUMED;
+                  });
+
+                  MobileAds.initialize(this);
+                  ad = new AdView(this);
+                  ad.setAdSize(AdSize.BANNER);
+                  ad.setAdUnitId(BuildConfig.AD_UNIT);
+                  ad.loadAd(new AdRequest.Builder().build());
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+                          .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          return loader.shouldInterceptRequest(r.getUrl());
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest r) {
+                          if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                              r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                          } else {
+                              pending = r;
+                              requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+                          }
+                      }
+                  });
+                  web.addJavascriptInterface(new Ads(), "AndroidAds");
+                  web.addJavascriptInterface(new Bridge(), "Android");
+                  web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+              }
+
+              class Ads {
+                  @JavascriptInterface
+                  public void show(final String pos, String unit) {
+                      runOnUiThread(() -> {
+                          FrameLayout slot = "top".equals(pos) ? top : "bottom".equals(pos) ? bottom : null;
+                          FrameLayout old = (FrameLayout) ad.getParent();
+                          if (old == slot) return;
+                          if (old != null) old.removeView(ad);
+                          if (slot != null) slot.addView(ad, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL));
+                      });
+                  }
+              }
+
+              class Bridge {
+                  @JavascriptInterface
+                  public void screen(String id) { }
+
+                  @JavascriptInterface
+                  public void keepOn() {
+                      runOnUiThread(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+                  }
+
+                  @JavascriptInterface
+                  public void save(String name, String type, String data) {
+                      String msg;
+                      try {
+                          byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+                          String file = new File(name).getName();
+                          if (Build.VERSION.SDK_INT >= 29) {
+                              ContentValues v = new ContentValues();
+                              v.put(MediaStore.Downloads.DISPLAY_NAME, file);
+                              v.put(MediaStore.Downloads.MIME_TYPE, type);
+                              Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                              try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(bytes); }
+                              msg = "Downloads ফোল্ডারে সেভ হয়েছে";
+                          } else {
+                              File f = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), file);
+                              try (OutputStream out = new FileOutputStream(f)) { out.write(bytes); }
+                              msg = "সেভ হয়েছে: " + f.getAbsolutePath();
+                          }
+                      } catch (Exception e) {
+                          msg = "সেভ করা যায়নি";
+                      }
+                      final String m = msg;
+                      runOnUiThread(() -> Toast.makeText(MainActivity.this, m, Toast.LENGTH_LONG).show());
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+                  if (pending == null) return;
+                  if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
+                      pending.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                  } else {
+                      pending.deny();
+                  }
+                  pending = null;
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+
+              @Override protected void onPause() { ad.pause(); super.onPause(); }
+              @Override protected void onResume() { super.onResume(); ad.resume(); }
+              @Override protected void onDestroy() { ad.destroy(); web.destroy(); super.onDestroy(); }
+          }
+          EOF
+      - name: Build APK
+        run: cd p && gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-debug
+          path: p/app/build/outputs/apk/debug/app-debug.apk
